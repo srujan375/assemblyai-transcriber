@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcriber</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1b; --muted:#6b6b66; --line:#e3e2dd; --accent:#2f5bea; --err:#c0392b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --card:#1f1f1d; --ink:#ececea; --muted:#9a9a94; --line:#33332f; --accent:#6d8cff; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:760px; margin:48px auto; padding:0 20px; }
+  h1 { font-size:22px; margin:0 0 4px; } .sub { color:var(--muted); margin:0 0 24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  #drop { border:2px dashed var(--line); border-radius:10px; padding:36px; text-align:center; cursor:pointer; color:var(--muted); transition:.15s; }
+  #drop.over, #drop:hover { border-color:var(--accent); color:var(--ink); }
+  #drop strong { color:var(--ink); }
+  .row { display:flex; gap:12px; margin-top:16px; flex-wrap:wrap; }
+  label { flex:1; min-width:180px; font-size:13px; color:var(--muted); }
+  input[type=text], input[type=number], input[type=password] { width:100%; margin-top:4px; padding:9px 10px; border:1px solid var(--line); border-radius:8px; background:transparent; color:var(--ink); font:inherit; }
+  button { padding:10px 18px; border:0; border-radius:8px; background:var(--accent); color:#fff; font:inherit; font-weight:600; cursor:pointer; }
+  button:disabled { opacity:.45; cursor:default; }
+  .btn2 { background:transparent; color:var(--accent); border:1px solid var(--line); }
+  #status { display:flex; align-items:center; gap:10px; }
+  .spin { width:16px; height:16px; border:2px solid var(--line); border-top-color:var(--accent); border-radius:50%; animation:s 1s linear infinite; }
+  @keyframes s { to { transform:rotate(360deg); } }
+  .err { color:var(--err); } .muted { color:var(--muted); font-size:13px; }
+  .meta { display:flex; gap:20px; flex-wrap:wrap; font-size:13px; color:var(--muted); margin-bottom:12px; }
+  .meta b { color:var(--ink); font-weight:600; }
+  pre { white-space:pre-wrap; max-height:420px; overflow:auto; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:14px; font:13px/1.6 ui-monospace, Menlo, monospace; margin:12px 0 0; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Transcriber</h1>
+  <p class="sub">Upload audio or video. AssemblyAI transcribes it with speaker labels and Hindi/English code-switching.</p>
+
+  <section id="keyCard" class="card hidden">
+    <strong>Add your AssemblyAI API key</strong>
+    <p class="muted">Saved locally to <code>.env</code> in this folder. Get one at assemblyai.com.</p>
+    <div class="row">
+      <label>API key<input id="key" type="password" autocomplete="off"></label>
+    </div>
+    <div class="row"><button id="saveKey">Save key</button></div>
+  </section>
+
+  <section class="card">
+    <div id="drop"><strong>Drop a file here</strong> or click to choose<br><span id="fname" class="muted">mp3, m4a, wav, mp4, …</span></div>
+    <input id="file" type="file" accept="audio/*,video/*" class="hidden">
+    <div class="row">
+      <label>Languages (optional)<input id="langs" type="text" placeholder="auto-detect, or e.g. en,hi"></label>
+      <label>Speakers (optional)<input id="speakers" type="number" min="1" placeholder="auto"></label>
+    </div>
+    <div class="row"><button id="go" disabled>Transcribe</button></div>
+  </section>
+
+  <section id="statusCard" class="card hidden">
+    <div id="status"><div class="spin"></div><span id="statusText">Starting</span></div>
+  </section>
+
+  <section id="resultCard" class="card hidden">
+    <div class="meta" id="meta"></div>
+    <div class="row" style="margin-top:0">
+      <button class="btn2" data-ext="txt">Download .txt</button>
+      <button class="btn2" data-ext="srt">Download .srt</button>
+      <button class="btn2" data-ext="json">Download .json</button>
+    </div>
+    <pre id="text"></pre>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let file = null, jobId = null;
+
+async function checkKey() {
+  const r = await fetch('/api/config').then(r => r.json());
+  $('keyCard').classList.toggle('hidden', r.has_key);
+  return r.has_key;
+}
+$('saveKey').onclick = async () => {
+  const r = await fetch('/api/key', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({key:$('key').value})});
+  if (r.ok) { $('key').value = ''; checkKey(); }
+};
+
+function pick(f) { if (!f) return; file = f; $('fname').textContent = `${f.name} · ${(f.size/1e6).toFixed(1)} MB`; $('go').disabled = false; }
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => pick(e.target.files[0]);
+['dragover','dragenter'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+['dragleave','drop'].forEach(ev => $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
+$('drop').addEventListener('drop', e => pick(e.dataTransfer.files[0]));
+
+function setStatus(text, error=false) {
+  $('statusCard').classList.remove('hidden');
+  $('statusText').textContent = text;
+  $('statusText').className = error ? 'err' : '';
+  document.querySelector('.spin').classList.toggle('hidden', error || text === 'Done');
+}
+
+$('go').onclick = async () => {
+  if (!(await checkKey())) return;
+  $('go').disabled = true; $('resultCard').classList.add('hidden');
+  setStatus('Uploading to local server');
+  const fd = new FormData();
+  fd.append('file', file); fd.append('langs', $('langs').value); fd.append('speakers', $('speakers').value);
+  const r = await fetch('/api/jobs', {method:'POST', body:fd});
+  const j = await r.json();
+  if (!r.ok) { setStatus(j.detail || 'Failed', true); $('go').disabled = false; return; }
+  jobId = j.id; poll();
+};
+
+async function poll() {
+  const j = await fetch(`/api/jobs/${jobId}`).then(r => r.json());
+  if (j.state === 'running') { setStatus(j.status); return setTimeout(poll, 3000); }
+  $('go').disabled = false;
+  if (j.state === 'error') return setStatus(j.status, true);
+  setStatus('Done');
+  const s = j.result;
+  $('meta').innerHTML = `<span>File <b>${j.name}</b></span><span>Duration <b>${s.duration}</b></span><span>Language <b>${s.language || '—'}</b></span><span>Speakers <b>${s.speakers}</b></span><span>Model <b>${s.model || '—'}</b></span>`;
+  $('text').textContent = s.text;
+  document.querySelectorAll('[data-ext]').forEach(b => b.classList.toggle('hidden', !s.files[b.dataset.ext]));
+  $('resultCard').classList.remove('hidden');
+}
+document.querySelectorAll('[data-ext]').forEach(b => b.onclick = () => location.href = `/api/jobs/${jobId}/download/${b.dataset.ext}`);
+checkKey();
+</script>
+</body>
+</html>

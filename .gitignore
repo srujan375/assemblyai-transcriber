@@ -6,3 +6,4 @@ transcripts/
 *.wav
 *.m4a
 .DS_Store
+uploads/
